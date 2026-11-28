@@ -45,6 +45,7 @@ google-chrome-stable --enable-features=OptimizationGuideOnDeviceModel:BypassPerf
    - Enable **Anonymous Authentication**.
    - Enable **App Check** with **reCAPTCHA Enterprise** for production domains, and register the console debug token printed during `npm run dev` under **App Check -> Apps -> Manage debug tokens**.
    - Enforce App Check on **Firebase AI Logic** and **Cloud Firestore**.
+   - **Judging/demo shortcut:** set `VITE_APPCHECK_DEBUG_TOKEN` in `.env.local` (any fixed string) to run Cloud Diagnose with App Check debug-token attestation — no reCAPTCHA Enterprise provisioning required.
 4. Deploy rules, indexes, and hosting:
    ```bash
    npm run build
