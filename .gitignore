@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.local
+.env.*.local
+.firebase/
+*.log
+tsconfig.tsbuildinfo
+.mimosa/
+.v2c/
+.video_agent/

@@ -1,0 +1,168 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // This security rules file assumes the following data structures:
+    //
+    // Collection: incidents
+    // Document ID: {incidentId} (client-generated or Firestore auto-ID)
+    // Description: Sanitized incident packets only. Raw ticket text
+    //   (rawText), re-hydration maps (vaultMap), and raw screenshot
+    //   blobs (rawImageBlob) are strictly prohibited and remain local
+    //   to browser IndexedDB (veil_vault).
+    // Fields:
+    //   - ownerUid: string (required, immutable, 1..128 chars) - Firebase Auth UID of creator
+    //   - errorSignature: string (required, 1..200 chars) - Deterministic stack/error hash
+    //   - component: string (required, 1..120 chars) - Affected system/component name
+    //   - severity: string (required, enum: 'SEV1' | 'SEV2' | 'SEV3') - Incident severity
+    //   - headline: string (required, 1..300 chars) - Scrubbed incident headline
+    //   - sanitizedSummary: string (required, 1..4000 chars) - Scrubbed incident summary
+    //   - visualSummary: string (optional, 0..2000 chars) - Scrubbed screenshot extraction
+    //   - redactedEntityTypes: list<string> (required, max 50 items, total <= 2000 chars) - Redacted entity categories
+    //   - diagnosisSummary: string (optional, 0..6000 chars) - Scrubbed cloud diagnosis summary
+    //   - isSeedDemo: bool (required, immutable on update) - True for pre-seeded synthetic patterns
+    //   - createdAt: timestamp (required, immutable on update) - Incident creation timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated (supports Anonymous Auth)
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the user is the owner based on the existing document's ownerUid field
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.ownerUid;
+    }
+
+    // Verify ownerUid on create matches the authenticated caller
+    function ownerUidUnchanged() {
+      return request.resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Ensure ownerUid is not modified on update
+    function ownerUidNotModified() {
+      return request.resource.data.ownerUid == resource.data.ownerUid;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string length bounds
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate optional string (if present, must be string and within length bounds)
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is string &&
+         request.resource.data[field].size() >= minLen &&
+         request.resource.data[field].size() <= maxLen);
+    }
+
+    // Validate a list of strings with item count and aggregate length bounds
+    // Note: join(',') enforces every element is a string and bounds total size against DoS
+    function isValidStringList(list, maxSize, maxJoinedLen) {
+      return list is list &&
+        list.size() <= maxSize &&
+        list.join(',').size() <= maxJoinedLen;
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in both create and update)
+    // ===============================================================
+
+    function isValidIncident(data) {
+      return hasOnlyAllowedFields([
+          'ownerUid',
+          'errorSignature',
+          'component',
+          'severity',
+          'headline',
+          'sanitizedSummary',
+          'visualSummary',
+          'redactedEntityTypes',
+          'diagnosisSummary',
+          'isSeedDemo',
+          'createdAt'
+        ]) &&
+        hasRequiredFields([
+          'ownerUid',
+          'errorSignature',
+          'component',
+          'severity',
+          'headline',
+          'sanitizedSummary',
+          'redactedEntityTypes',
+          'isSeedDemo',
+          'createdAt'
+        ]) &&
+        validStringLength('ownerUid', 1, 128) &&
+        validStringLength('errorSignature', 1, 200) &&
+        validStringLength('component', 1, 120) &&
+        data.severity is string &&
+        data.severity in ['SEV1', 'SEV2', 'SEV3'] &&
+        validStringLength('headline', 1, 300) &&
+        validStringLength('sanitizedSummary', 1, 4000) &&
+        isValidOptionalString('visualSummary', 0, 2000) &&
+        isValidStringList(data.redactedEntityTypes, 50, 2000) &&
+        isValidOptionalString('diagnosisSummary', 0, 6000) &&
+        data.isSeedDemo is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Sanitized incident packets (/incidents/{incidentId})
+    match /incidents/{incidentId} {
+      // Authenticated users may read shared synthetic demo records or their own incidents
+      allow read: if isAuthenticated() &&
+        (resource.data.isSeedDemo == true || isDocOwner());
+
+      // Authenticated users may create sanitized incidents owned by themselves
+      allow create: if isAuthenticated() &&
+        ownerUidUnchanged() &&
+        isValidIncident(request.resource.data);
+
+      // Only the document owner may update their incident, preserving immutable fields and schema
+      allow update: if isDocOwner() &&
+        ownerUidNotModified() &&
+        areImmutableFieldsUnchanged(['ownerUid', 'isSeedDemo', 'createdAt']) &&
+        isValidIncident(request.resource.data);
+
+      // Only the document owner may delete their incident
+      allow delete: if isDocOwner();
+    }
+
+    // Default deny all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
